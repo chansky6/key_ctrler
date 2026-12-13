@@ -22,10 +22,12 @@ jobs:
       - name: Install latest NDK 28
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          NDK_PKG="$(sdkmanager --list | grep -oE 'ndk;28\.[0-9.]+' | sort -V | tail -n1)"
+          SDKMANAGER="$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n1)"
+          echo "Using $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          NDK_PKG="$("$SDKMANAGER" --list | grep -oE 'ndk;28\.[0-9.]+' | sort -V | tail -n1)"
           echo "Installing $NDK_PKG"
-          sdkmanager --install "$NDK_PKG"
+          "$SDKMANAGER" --install "$NDK_PKG"
           echo "NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/28.*/ | head -n1)" >> "$GITHUB_ENV"
 
       - name: Compile binaries
