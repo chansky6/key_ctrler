@@ -95,7 +95,8 @@ struct KeyState {
     uint64_t press_time_ns;      // 纳秒时间戳，8字节
     uint64_t last_click_time_ns; // 纳秒时间戳，8字节
     uint8_t flags;               // 位域：bit0=is_pressed, bit1=timer_active, bit2-7=click_count
-    std::thread timer_thread;
+    std::thread timer_thread;    // 单击/双击判定定时器
+    std::thread hold_thread;     // 按住计时的长按定时器
     
     KeyState() : press_time_ns(0), last_click_time_ns(0), flags(0) {}
     
@@ -624,17 +625,24 @@ void double_click_timer(int keycode) {
     }
 }
 
-// 处理按键释放后的事件判断定时器 - 内存优化版本
-void key_release_timer(int keycode, long long duration) {
-    // 直接处理事件，无需锁定状态
-    if (duration >= g_long_press_threshold) {
-        // 长按事件
-        handle_key_event_type(keycode, "long_press", duration);
-    } else if (duration > g_click_threshold) {
-        // 短按事件
-        handle_key_event_type(keycode, "short_press", duration);
+// 按住计时：无需抬起，按住满 long_press_threshold 即触发长按 - 内存优化版本
+void key_hold_timer(int keycode, uint64_t press_time_ns) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(g_long_press_threshold));
+    
+    // 只对发起本次计时的那一次按下生效：中途已抬起，或抬起后又按下，都不触发
+    bool fire = false;
+    {
+        std::lock_guard<std::mutex> lock(g_global_mutex);
+        auto& state = g_key_states[keycode];
+        if (state.is_pressed() && state.press_time_ns == press_time_ns) {
+            fire = true;
+        }
     }
-    // 点击事件在双击检测定时器中处理
+    
+    // 在锁外处理事件，减少锁竞争
+    if (fire) {
+        handle_key_event_type(keycode, "long_press", g_long_press_threshold);
+    }
 }
 
 // 监听输入设备事件
@@ -741,19 +749,27 @@ void monitor_input_device(const std::string& device_path) {
             // 只处理按键事件
             if (ev.type == EV_KEY) {
                 if (ev.value == 1) {
-                    // 按键按下
-                    std::lock_guard<std::mutex> lock(g_global_mutex);
-                    auto& state = g_key_states[ev.code];
-                    
-                    state.set_pressed(true);
-                    state.press_time_ns = std::chrono::steady_clock::now().time_since_epoch().count();
+                    // 按键按下：短按立即触发，同时开始按住计时
+                    uint64_t press_time_ns;
+                    {
+                        std::lock_guard<std::mutex> lock(g_global_mutex);
+                        auto& state = g_key_states[ev.code];
+                        
+                        state.set_pressed(true);
+                        press_time_ns = std::chrono::steady_clock::now().time_since_epoch().count();
+                        state.press_time_ns = press_time_ns;
+                        
+                        if (state.hold_thread.joinable()) {
+                            state.hold_thread.detach();
+                        }
+                        state.hold_thread = std::thread(key_hold_timer, ev.code, press_time_ns);
+                    }
                     
                     LOGI("Key pressed: %d", ev.code);
-                    
-                    // 按下时不触发任何脚本，等待释放时判断事件类型
+                    handle_key_event_type(ev.code, "short_press");
                     
                 } else if (ev.value == 0) {
-                    // 按键释放
+                    // 按键释放：只判定单击/双击，短按和长按已在按下/按住期间触发
                     std::lock_guard<std::mutex> lock(g_global_mutex);
                     auto& state = g_key_states[ev.code];
                     
@@ -761,10 +777,9 @@ void monitor_input_device(const std::string& device_path) {
                          state.set_pressed(false);
                          auto release_time_ns = std::chrono::steady_clock::now().time_since_epoch().count();
                          int duration = static_cast<int>((release_time_ns - state.press_time_ns) / 1000000); // 转换为毫秒
-                        
+                         
                         LOGI("Key released: %d (duration: %dms)", ev.code, duration);
                         
-                        // 判断事件类型
                         if (duration <= g_click_threshold) {
                             // 点击事件 - 需要检测单击/双击
                             state.set_click_count(state.click_count() + 1);
@@ -777,12 +792,6 @@ void monitor_input_device(const std::string& device_path) {
                                 }
                                 state.timer_thread = std::thread(double_click_timer, ev.code);
                             }
-                        } else {
-                            // 短按或长按事件 - 使用统一的定时器处理
-                            if (state.timer_thread.joinable()) {
-                                state.timer_thread.detach();
-                            }
-                            state.timer_thread = std::thread(key_release_timer, ev.code, duration);
                         }
                         // 按键释放时不触发keyup事件
                     }

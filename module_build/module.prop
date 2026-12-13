@@ -1,0 +1,6 @@
+id=kctrl
+name=kctrl按键控制器
+version=1.6-press
+versionCode=1060
+author=IDlike
+description=按下即触发短按，按住满 long_press_threshold 即触发长按，无需抬起按键。由 GitHub Actions 编译。

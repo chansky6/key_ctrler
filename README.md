@@ -178,11 +178,12 @@ getevent /dev/input/event0
 
 ### 事件类型定义
 
-- **click (单击)**: 按键持续时间 0-500ms
-- **double_click (双击)**: 两次单击间隔小于300ms
-- **short_press (短按)**: 按键持续时间 500ms-1000ms  
-- **long_press (长按)**: 按键持续时间大于2000ms
-- **keydown/keyup**: 兼容模式，保持原有按下/抬起事件
+- **click (单击)**: 抬起时按键持续时间不超过 `click_threshold`
+- **double_click (双击)**: 两次单击间隔小于 `double_click_interval`
+- **short_press (短按)**: 按键按下的瞬间触发，无需抬起
+- **long_press (长按)**: 按住达到 `long_press_threshold` 时触发，无需抬起
+
+`click` / `double_click` 需要抬起才能判定；`short_press` / `long_press` 不需要抬起。
 
 ### 时间阈值配置
 
@@ -197,11 +198,12 @@ double_click_interval=300  # 双击间隔 (ms)
 
 ### 事件触发逻辑
 
-1. 按键按下时启动计时
-2. 按键释放时根据持续时间判断事件类型
-3. 单击事件会等待双击间隔时间，确认是否为双击
-4. 长按事件在达到阈值时立即触发
-5. 所有事件都会传递事件类型参数给脚本
+1. 按键按下时立即触发 `short_press`，同时开始按住计时
+2. 按住达到 `long_press_threshold` 且仍未抬起时触发 `long_press`
+3. 中途抬起则本次按住计时作废，不会触发 `long_press`
+4. 按键抬起时，若持续时间不超过 `click_threshold` 则计入单击，并等待 `double_click_interval` 确认是单击还是双击
+5. 同一个键同时配置了 `short_press` 和 `long_press` 时，长按会先触发 `short_press`，再触发 `long_press`
+6. 所有事件都会传递事件类型参数给脚本
 
 ## 使用方法
 
